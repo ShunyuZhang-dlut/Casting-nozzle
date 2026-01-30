@@ -1,0 +1,93 @@
+
+% NSDBO多目标优化算法 - 工程参数优化
+close all; % 关闭所有图形窗口
+clear; % 清除工作空间中的所有变量
+clc; % 清除命令窗口显示内容
+
+%% 多目标优化问题定义
+MultiObj.nVar = 4; % 优化变量个数（4个工程参数）
+% 各变量的取值范围约束
+MultiObj.var_min = [0.11, 4, 0, 30]; % 下界: [熔体入口速度, 分流块间隙, 前挡块角度, 流道间距]
+MultiObj.var_max = [0.41, 10, 12, 60]; % 上界: [熔体入口速度, 分流块间隙, 前挡块角度, 流道间距]
+
+MultiObj.fun = @objectiveFunction; % 目标函数句柄
+MultiObj.numOfObj = 4; % 目标函数个数
+
+%% NSDBO算法参数设置
+params.Np = 200; % 种群数量（蜣螂个体数量）
+params.Nr = 400; % 存档大小（保存非支配解的数量）
+params.maxgen = 200; % 最大迭代次数
+params.ngrid = 200; % 网格大小（用于拥挤距离计算和解的分布）
+
+
+%% 运行NSDBO多目标优化算法
+fprintf('开始运行NSDBO算法...\n');
+tic; % 开始计时
+[Xbest, Fbest] = NSDBO(params, MultiObj);
+elapsed_time = toc; % 计算运行时间
+fprintf('优化完成！运行时间: %.2f 秒\n', elapsed_time);
+
+function outputs = predictSurrogateOutputs(inputs)
+    % 输入: inputs - [样本数, 4] 矩阵，包含四个特征（熔体入口速度, 分流块间隙, 前挡块角度, 流道间距）
+    % 输出: outputs - [样本数, 4] 矩阵，包含四个预测值（出口温度, 出口面速度均匀性, 中心横截面处涡流, 铸嘴填充时间）
+    
+    % 定义保存模型的目录
+    save_dir = 'Saved_Models';
+    
+    % 加载归一化参数
+    load(fullfile(save_dir, 'normalization_params.mat'), 'Xps421');
+    
+    % 对输入数据进行归一化
+    inputs_normalized = mapminmax('apply', inputs', Xps421);
+    inputs_normalized = inputs_normalized'; % 转置为 [样本数, 4]
+    
+    % 初始化输出矩阵
+    num_ybl = 4; % 输出变量数
+    outputs = zeros(size(inputs, 1), num_ybl);
+    
+    % 加载每个模型并进行预测
+    for i = 1:num_ybl
+        % 加载模型
+        load(fullfile(save_dir, ['surrogate_model_', num2str(i), '.mat']), 'model');
+        
+        % 预测输出
+        outputs(:, i) = predictor(inputs_normalized, model);
+    end
+end
+
+function y = objectiveFunction(x)
+    % 输入: x - 输入变量 [熔体入口速度, 分流块间隙, 前挡块角度, 流道间距]
+    % 输出: y - 目标值，出口面速度均匀性取负（最大化），其他最小化 [出口温度, 负出口面速度均匀性, 中心横截面处涡流, 铸嘴填充时间]
+    % 获取原始预测值
+    outputs = predictSurrogateOutputs(x);
+    
+    % 将降温速率取负以实现最大化，其余目标保持不变
+    y = outputs;
+    y(:, 2) = -outputs(:, 2); % 负降温速率（最大化降温速率）
+end
+
+%% 保存优化结果
+
+% Excel 文件路径
+excel_file = fullfile( 'NSDBO_Pareto.xlsx');
+Fbest(:,2)=-Fbest(:,2);
+% ---- 保存 Pareto解 (目标函数值) ----
+headers_obj = {'出口温度', '出口面速度均匀性', '中心横截面处涡流', '铸嘴填充时间'};
+xlswrite(excel_file, headers_obj, 'Pareto解', 'A1'); % 写表头
+xlswrite(excel_file, Fbest, 'Pareto解', 'A2');      % 写数据
+
+% ---- 保存 决策变量 ----
+headers_var = {'熔体入口速度', '分流块间隙', '前挡块角度', '流道间距'};
+xlswrite(excel_file, headers_var, '决策变量', 'A1'); % 写表头
+xlswrite(excel_file, Xbest, '决策变量', 'A2');      % 写数据
+
+fprintf('Pareto解 与 决策变量 已保存到 Excel 文件。\n');
+
+ [scores, ranks, weights] = entropy_topsis('NSDBO_Pareto.xlsx', 'Pareto解', '决策变量', 'A:D', 'A:D', [-1,1,-1,-1], true, 'topsis_results_guangmian.xlsx');
+
+
+
+
+
+
+
