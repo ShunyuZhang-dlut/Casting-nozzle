@@ -1,0 +1,116 @@
+clear;clc
+data = readtable('训练集2.xlsx');
+
+%% 代理模型
+Features = data(:, 1:4);  
+Y = data(:, 5:8); 
+hpartition = cvpartition(size(Features, 1), 'Holdout', 0.3); % 非分层划分 (70%训练集，30%测试集)
+idxTrain = training(hpartition);
+idxTest = test(hpartition);
+
+X_train = Features(idxTrain, :);
+Y_train = Y(idxTrain, :);
+X_test = Features(idxTest, :);
+Y_test = Y(idxTest, :);
+
+% 表格转矩阵
+X_train = table2array(X_train);  
+Y_train = table2array(Y_train);
+X_test = table2array(X_test);
+Y_test = table2array(Y_test);
+
+% 数据归一化
+[X_train, Xps421] = mapminmax(X_train', 0, 1);  % 将训练集特征数据归一化到[0, 1]范围
+X_train = X_train';  % 转置回行数为样本数，列数为特征数
+X_test = mapminmax('apply', X_test', Xps421);   % 应用同样的归一化参数到测试集
+X_test = X_test';  % 转置回行数为样本数，列数为特征数
+
+[jmk, zbl] = size(Features);
+[mkn, num_ybl] = size(Y);
+
+% 初始化存储模型和预测结果的变量
+dmodel = cell(num_ybl, 1);
+predictions_test = zeros(size(Y_test, 1), num_ybl);
+predictions_train = zeros(size(Y_train, 1), num_ybl);
+
+for i = 1:num_ybl
+    % 模型参数设置
+    theta = 6 * ones(1, size(X_train, 2));  % 初始化长度尺度
+    lob = 1E-6 * ones(1, size(X_train, 2));  % 下界
+    upb = 50 * ones(1, size(X_train, 2));   % 上界
+    
+    % 变异函数模型为高斯模型
+    [dmodel{i}, perf] = dacefit(X_train, Y_train(:, i), @regpoly0, @corrgauss, theta, lob, upb);
+    
+    % 使用训练好的模型对测试集和训练集进行预测
+    predictions_test(:, i) = predictor(X_test, dmodel{i});  % 测试集预测结果
+    predictions_train(:, i) = predictor(X_train, dmodel{i});  % 训练集预测结果
+    
+    % 评估测试集误差
+    disp(['模型 ', num2str(i), ' 测试集误差评估:']);
+    test_score = calc_error(Y_test(:, i), predictions_test(:, i));
+    
+    % 回归图绘制
+    figure
+    customPlotRegressionWithPerfectLine(Y_test(:, i), predictions_test(:, i), ...
+        ['模型 ', num2str(i), ' 测试集预测结果'], '真实值', '预测值');
+    
+  
+end
+
+%% 绘制四个代理模型的三维可视化图
+% 定义特征名称（根据实际情况修改）
+feature_names = {'Window opening ratio', 'Air conditioning outlet speed', 'Air conditioning outlet temperature', 'Air conditioning installation height'};
+% 定义输出名称（根据实际情况修改）
+output_names = {'Cooling rate', 'Office volume-averaged PMV', 'Office volume-averaged air age', 'Accumulated energy consumption'};
+
+% 为每个模型绘制三维图
+for model_idx = 1:num_ybl
+    % 第一组：固定特征3和4，变化特征1和2
+    plot_3d_visualization(dmodel{model_idx}, X_train, ...
+        3, 4, 1, 2, ...
+        feature_names, output_names(model_idx), ...
+        ['模型 ', num2str(model_idx), ' - 固定特征3和4']);
+    
+    % 第二组：固定特征1和2，变化特征3和4
+    plot_3d_visualization(dmodel{model_idx}, X_train, ...
+        1, 2, 3, 4, ...
+        feature_names, output_names(model_idx), ...
+        ['模型 ', num2str(model_idx), ' - 固定特征1和2']);
+end
+%% 绘制测试集误差直方图并添加正态分布曲线（修正版）
+% 计算测试集误差（真实值 - 预测值）
+test_errors = Y_test - predictions_test;
+
+% 设置图形默认属性，确保中文显示正常
+set(0, 'DefaultFigurePosition', [150 150 800 600]);
+set(0, 'DefaultAxesFontName', 'SimHei');
+set(0, 'DefaultTextFontName', 'SimHei');
+set(0, 'DefaultAxesFontSize', 12);
+
+    
+    % 计算误差的均值和标准差
+    mu = mean(errors);
+    sigma = std(errors);
+    
+    % 生成用于绘制正态分布曲线的数据点
+    x = linspace(min(errors), max(errors), 1000);
+    % 计算正态分布的概率密度函数
+    y = normpdf(x, mu, sigma);
+    
+    % 绘制正态分布曲线
+    plot(x, y, 'r-', 'LineWidth', 2);
+    legend('误差分布直方图', '拟合正态分布曲线', 'Location', 'best');
+    
+    % 设置标题和坐标轴标签
+    title(['模型 ', num2str(i), ' (', output_names{i}, ') 测试集误差分布'], 'FontSize', 14);
+    xlabel('误差值', 'FontSize', 12);
+    ylabel('概率密度', 'FontSize', 12);
+    
+    % 添加网格和边框
+     grid on;
+     box on;
+    
+    hold off;
+%     tight_layout;
+end
