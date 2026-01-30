@@ -1,0 +1,594 @@
+% 输入参数：
+%   filename: Excel文件名 (字符串)
+%   sheet_pareto: Pareto解工作表名称 (字符串，默认'Pareto解')
+%   sheet_decision: 决策变量工作表名称 (字符串，默认'决策变量')
+%   independent_cols: 决策变量列范围 (字符串，如'B:T'或数字数组[2:20]，必需)
+%   dependent_cols: Pareto解中因变量列范围 (字符串，如'B:F'或数字数组[2,3,4,5,6]，必需)
+%   directions: 指标方向向量 (1×n)，1表示正向指标(越大越好)，-1表示负向指标(越小越好)
+%   has_header: 是否包含标题行 (逻辑值，默认true)
+%   output_filename: 输出文件名 (字符串，可选，默认为'topsis_results_guangmian.xlsx')
+%
+% 输出参数：
+%   scores: 各方案的TOPSIS得分 (m×1)
+%   ranks: 各方案的排名 (m×1)
+%   weights: 熵权法计算的指标权重 (1×n)
+%
+% 使用示例：
+%   [scores, ranks, weights] = entropy_topsis('多目标优化结果s.xlsx', 'Pareto解', '决策变量', 'B:T', 'B:F', [-1,-1,1,1,-1], true, 'topsis_results_guangmian.xlsx');
+
+function [scores, ranks, weights] = entropy_topsis(filename, sheet_pareto, sheet_decision, independent_cols, dependent_cols, directions, has_header, output_filename)
+%% 参数检查和默认值设置
+if nargin < 5
+    error('必须提供Pareto解工作表名、决策变量工作表名、自变量列范围和因变量列范围！');
+end
+
+if nargin < 2 || isempty(sheet_pareto)
+    sheet_pareto = 'Pareto解'; % 默认Pareto解工作表
+end
+if nargin < 3 || isempty(sheet_decision)
+    sheet_decision = '决策变量'; % 默认决策变量工作表
+end
+if nargin < 6
+    directions = [-1, -1, 1, 1, -1]; % 默认方向：工期、成本、环境影响为负向，质量、安全为正向
+end
+if nargin < 7
+    has_header = true; % 默认包含标题行
+end
+if nargin < 8
+    output_filename = 'topsis_results_guangmian.xlsx'; % 默认输出文件名
+end
+
+%% 读取Excel文件并自动检测数据范围
+fprintf('=== 读取Excel文件 ===\n');
+fprintf('文件名: %s\n', filename);
+
+try
+    % 读取Pareto解工作表以确定数据范围
+    [~, ~, raw_pareto] = xlsread(filename, sheet_pareto);
+    [total_rows_pareto, total_cols_pareto] = size(raw_pareto);
+    
+    % 找到Pareto解的最后一行有效数据
+    last_data_row_pareto = total_rows_pareto;
+    for i = total_rows_pareto:-1:1
+        if any(~cellfun(@(x) isempty(x) || (isnumeric(x) && isnan(x)), raw_pareto(i, :)))
+            last_data_row_pareto = i;
+            break;
+        end
+    end
+    
+    % 确定Pareto解数据起始行
+    if has_header
+        start_row_pareto = 2;
+    else
+        start_row_pareto = 1;
+    end
+    
+    fprintf('Pareto解数据范围: 第%d行到第%d行 (共%d行数据)\n', start_row_pareto, last_data_row_pareto, last_data_row_pareto - start_row_pareto + 1);
+    
+    % 读取决策变量工作表
+    [~, ~, raw_decision] = xlsread(filename, sheet_decision);
+    [total_rows_decision, total_cols_decision] = size(raw_decision);
+    
+    % 找到决策变量的最后一行有效数据
+    last_data_row_decision = total_rows_decision;
+    for i = total_rows_decision:-1:1
+        if any(~cellfun(@(x) isempty(x) || (isnumeric(x) && isnan(x)), raw_decision(i, :)))
+            last_data_row_decision = i;
+            break;
+        end
+    end
+    
+    % 确定决策变量数据起始行
+    if has_header
+        start_row_decision = 2;
+    else
+        start_row_decision = 1;
+    end
+    
+    fprintf('决策变量数据范围: 第%d行到第%d行 (共%d行数据)\n', start_row_decision, last_data_row_decision, last_data_row_decision - start_row_decision + 1);
+    
+    % 解析列范围
+    independent_col_indices = parse_column_range(independent_cols, total_cols_decision);
+    dependent_col_indices = parse_column_range(dependent_cols, total_cols_pareto);
+    
+    fprintf('决策变量列范围: %s\n', mat2str(independent_col_indices));
+    fprintf('Pareto解因变量列范围: %s\n', mat2str(dependent_col_indices));
+    
+    % 构建实际的数据范围字符串
+    independent_range = sprintf('%s%d:%s%d', ...
+        col_num_to_letter(independent_col_indices(1)), start_row_decision, ...
+        col_num_to_letter(independent_col_indices(end)), last_data_row_decision);
+    dependent_range = sprintf('%s%d:%s%d', ...
+        col_num_to_letter(dependent_col_indices(1)), start_row_pareto, ...
+        col_num_to_letter(dependent_col_indices(end)), last_data_row_pareto);
+    
+    fprintf('实际读取范围 - 决策变量: %s, Pareto解: %s\n', independent_range, dependent_range);
+    
+    % 读取标题行（如果存在），仅限于指定列范围
+    if has_header
+        % 读取决策变量标题，基于 independent_col_indices
+        independent_header_range = sprintf('%s1:%s1', ...
+            col_num_to_letter(independent_col_indices(1)), col_num_to_letter(independent_col_indices(end)));
+        independent_headers_raw = readcell(filename, 'Sheet', sheet_decision, 'Range', independent_header_range);
+        
+        % 读取Pareto解标题，基于 dependent_col_indices
+        dependent_header_range = sprintf('%s1:%s1', ...
+            col_num_to_letter(dependent_col_indices(1)), col_num_to_letter(dependent_col_indices(end)));
+        dependent_headers_raw = readcell(filename, 'Sheet', sheet_pareto, 'Range', dependent_header_range);
+        
+        % 处理决策变量标题
+        independent_headers = cell(1, length(independent_col_indices));
+        for i = 1:length(independent_col_indices)
+            if i <= length(independent_headers_raw) && ~isempty(independent_headers_raw{i})
+                if ischar(independent_headers_raw{i}) || isstring(independent_headers_raw{i})
+                    independent_headers{i} = char(independent_headers_raw{i});
+                else
+                    independent_headers{i} = sprintf('工序%d', i);
+                end
+            else
+                independent_headers{i} = sprintf('工序%d', i);
+            end
+        end
+        
+        % 处理Pareto解标题，确保长度与dependent_col_indices一致
+        dependent_headers = cell(1, length(dependent_col_indices));
+        for i = 1:length(dependent_col_indices)
+            if i <= length(dependent_headers_raw) && ~isempty(dependent_headers_raw{i})
+                if ischar(dependent_headers_raw{i}) || isstring(dependent_headers_raw{i})
+                    dependent_headers{i} = char(dependent_headers_raw{i});
+                else
+                    dependent_headers{i} = sprintf('目标%d', i);
+                end
+            else
+                dependent_headers{i} = sprintf('目标%d', i);
+            end
+        end
+        
+        fprintf('决策变量标题: %s\n', strjoin(independent_headers, ', '));
+        fprintf('Pareto解标题: %s\n', strjoin(dependent_headers, ', '));
+    else
+        % 如果没有标题行，生成默认标题
+        independent_headers = cell(1, length(independent_col_indices));
+        for i = 1:length(independent_col_indices)
+            independent_headers{i} = sprintf('工序%d', i);
+        end
+        dependent_headers = cell(1, length(dependent_col_indices));
+        for i = 1:length(dependent_col_indices)
+            dependent_headers{i} = sprintf('目标%d', i);
+        end
+        fprintf('无标题行，使用默认决策变量标题: %s\n', strjoin(independent_headers, ', '));
+        fprintf('无标题行，使用默认Pareto解标题: %s\n', strjoin(dependent_headers, ', '));
+    end
+    
+    % 读取实际数据
+    independent_data = readmatrix(filename, 'Sheet', sheet_decision, 'Range', independent_range);
+    data = readmatrix(filename, 'Sheet', sheet_pareto, 'Range', dependent_range);
+    
+    % 验证data的列数与dependent_headers一致
+    [~, n] = size(data);
+    if length(dependent_headers) ~= n
+        warning('dependent_headers长度(%d)与data列数(%d)不一致，调整dependent_headers', length(dependent_headers), n);
+        dependent_headers = cell(1, n);
+        for i = 1:n
+            dependent_headers{i} = sprintf('目标%d', i);
+        end
+        fprintf('调整后的Pareto解标题: %s\n', strjoin(dependent_headers, ', '));
+    end
+    
+    fprintf('成功读取Excel文件！\n');
+    fprintf('决策变量数据维度: %d×%d\n', size(independent_data));
+    fprintf('Pareto解数据维度: %d×%d\n', size(data));
+    
+catch ME
+    error('读取Excel文件失败: %s', ME.message);
+end
+
+%% 参数检查和预处理
+[m, n] = size(data);
+
+% 检查数据有效性
+if any(isnan(data(:)))
+    warning('数据中包含NaN值，将使用均值填充');
+    for j = 1:n
+        col_mean = mean(data(~isnan(data(:, j)), j));
+        data(isnan(data(:, j)), j) = col_mean;
+    end
+end
+
+if isempty(directions)
+    directions = [-1, -1, 1, 1, -1]; % 默认方向：工期、成本、环境影响为负向，质量、安全为正向
+    fprintf('未指定指标方向，采用默认方向: %s\n', mat2str(directions));
+end
+
+if length(directions) ~= n
+    error('指标方向向量的长度必须与指标数量一致！');
+end
+
+fprintf('原始Pareto解数据矩阵 (%d个方案, %d个目标函数):\n', m, n);
+disp(data);
+fprintf('指标方向设置 (1:正向, -1:负向):\n');
+disp(directions);
+
+%% 计算目标的标准差和相关系数
+fprintf('\n=== 计算目标统计信息 ===\n');
+
+% 计算每个目标的标准差
+std_dev = std(data);
+
+% 计算目标之间的相关系数矩阵
+corr_matrix = corr(data);
+
+fprintf('各目标的标准差:\n');
+for j = 1:n
+    fprintf('目标%d (%s): %.4f\n', j, dependent_headers{j}, std_dev(j));
+end
+
+fprintf('\n目标相关系数矩阵:\n');
+disp(corr_matrix);
+
+%% 第一步：数据标准化处理
+fprintf('\n=== 第一步：数据标准化处理 ===\n');
+
+% 对负向指标进行转换（取倒数或用最大值减去原值）
+normalized_data = data;
+for j = 1:n
+    if directions(j) == -1
+        % 负向指标转换：使用 max(x) - x + min(x) 的方法
+        max_val = max(data(:, j));
+        min_val = min(data(:, j));
+        normalized_data(:, j) = max_val - data(:, j) + min_val;
+    end
+end
+
+% 使用极差标准化方法（归一化到[0,1]区间）
+for j = 1:n
+    max_val = max(normalized_data(:, j));
+    min_val = min(normalized_data(:, j));
+    if max_val == min_val
+        normalized_data(:, j) = 1; % 如果该列数据相同，设为1
+        warning('第%d个指标的所有值相同，已设置为1', j);
+    else
+        normalized_data(:, j) = (normalized_data(:, j) - min_val) / (max_val - min_val);
+    end
+end
+
+fprintf('标准化后的决策矩阵:\n');
+disp(normalized_data);
+
+%% 第二步：熵权法计算指标权重
+fprintf('\n=== 第二步：熵权法计算指标权重 ===\n');
+
+% 计算每个指标的信息熵
+entropy = zeros(1, n);
+for j = 1:n
+    % 为避免log(0)，对0值进行微小调整
+    col_data = normalized_data(:, j);
+    col_data(col_data == 0) = 1e-10;
+    
+    % 计算比重
+    p = col_data / sum(col_data);
+    
+    % 计算信息熵
+    entropy(j) = -sum(p .* log(p)) / log(m);
+end
+
+% 计算信息效用值（差异系数）
+utility = 1 - entropy;
+
+% 计算权重
+weights = utility / sum(utility);
+
+fprintf('各指标的信息熵:\n');
+for j = 1:n
+    fprintf('指标%d (%s): %.4f\n', j, dependent_headers{j}, entropy(j));
+end
+
+fprintf('\n各指标的权重:\n');
+for j = 1:n
+    fprintf('指标%d (%s): %.4f\n', j, dependent_headers{j}, weights(j));
+end
+
+%% 第三步：构建加权标准化决策矩阵
+fprintf('\n=== 第三步：构建加权标准化决策矩阵 ===\n');
+
+weighted_matrix = normalized_data .* repmat(weights, m, 1);
+
+fprintf('加权标准化决策矩阵:\n');
+disp(weighted_matrix);
+
+%% 第四步：确定正理想解和负理想解
+fprintf('\n=== 第四步：确定理想解 ===\n');
+
+% 正理想解：每个指标的最大值
+positive_ideal = max(weighted_matrix, [], 1);
+
+% 负理想解：每个指标的最小值
+negative_ideal = min(weighted_matrix, [], 1);
+
+fprintf('正理想解:\n');
+disp(positive_ideal);
+fprintf('负理想解:\n');
+disp(negative_ideal);
+
+%% 第五步：计算各方案到理想解的距离
+fprintf('\n=== 第五步：计算距离 ===\n');
+
+% 计算到正理想解的距离
+d_positive = zeros(m, 1);
+for i = 1:m
+    d_positive(i) = sqrt(sum((weighted_matrix(i, :) - positive_ideal).^2));
+end
+
+% 计算到负理想解的距离
+d_negative = zeros(m, 1);
+for i = 1:m
+    d_negative(i) = sqrt(sum((weighted_matrix(i, :) - negative_ideal).^2));
+end
+
+fprintf('各方案到正理想解的距离:\n');
+for i = 1:m
+    fprintf('方案%d: %.4f\n', i, d_positive(i));
+end
+
+fprintf('\n各方案到负理想解的距离:\n');
+for i = 1:m
+    fprintf('方案%d: %.4f\n', i, d_negative(i));
+end
+
+%% 第六步：计算相对贴近度（TOPSIS得分）
+fprintf('\n=== 第六步：计算TOPSIS得分和排名 ===\n');
+
+% 计算相对贴近度
+scores = d_negative ./ (d_positive + d_negative);
+
+% 处理可能的NaN值
+scores(isnan(scores)) = 0;
+
+% 计算排名（得分越高排名越靠前）
+[~, ranks] = sort(scores, 'descend');
+final_ranks = zeros(m, 1);
+for i = 1:m
+    final_ranks(ranks(i)) = i;
+end
+ranks = final_ranks;
+
+%% 输出最终结果
+fprintf('最终评价结果:\n');
+fprintf('方案编号\tTOPSIS得分\t排名\n');
+fprintf('--------------------------------\n');
+for i = 1:m
+    fprintf('%d\t\t%.4f\t\t%d\n', i, scores(i), ranks(i));
+end
+
+%% 保存结果到Excel文件
+fprintf('\n=== 保存结果到Excel文件 ===\n');
+
+try
+    % 准备要保存的数据
+    solution_id = (1:m)';
+    
+    % 创建原始结果表格
+    if ~isempty(independent_data)
+        % 包含决策变量、Pareto解数据、正负理想解距离
+        if exist('independent_headers', 'var') && ~isempty(independent_headers) && exist('dependent_headers', 'var') && ~isempty(dependent_headers)
+            % 创建完整的标题行
+            all_headers = [{'方案编号'}, independent_headers(:)', dependent_headers(:)', {'正理想解距离'}, {'负理想解距离'}, {'TOPSIS得分'}, {'排名'}];
+            % 创建完整的数据矩阵
+            all_data = [solution_id, independent_data, data, d_positive, d_negative, scores, ranks];
+        else
+            % 创建默认的决策变量和Pareto解标题
+            var_count = size(independent_data, 2);
+            var_headers = cell(1, var_count);
+            for i = 1:var_count
+                var_headers{i} = sprintf('工序%d', i);
+            end
+            dep_count = size(data, 2);
+            dep_headers = cell(1, dep_count);
+            for i = 1:dep_count
+                dep_headers{i} = sprintf('目标%d', i);
+            end
+            all_headers = [{'方案编号'}, var_headers, dep_headers, {'正理想解距离'}, {'负理想解距离'}, {'TOPSIS得分'}, {'排名'}];
+            all_data = [solution_id, independent_data, data, d_positive, d_negative, scores, ranks];
+        end
+    else
+        % 仅包含Pareto解数据、正负理想解距离、TOPSIS得分和排名
+        if exist('dependent_headers', 'var') && ~isempty(dependent_headers)
+            all_headers = [{'方案编号'}, dependent_headers(:)', {'正理想解距离'}, {'负理想解距离'}, {'TOPSIS得分'}, {'排名'}];
+            all_data = [solution_id, data, d_positive, d_negative, scores, ranks];
+        else
+            dep_count = size(data, 2);
+            dep_headers = cell(1, dep_count);
+            for i = 1:dep_count
+                dep_headers{i} = sprintf('目标%d', i);
+            end
+            all_headers = [{'方案编号'}, dep_headers, {'正理想解距离'}, {'负理想解距离'}, {'TOPSIS得分'}, {'排名'}];
+            all_data = [solution_id, data, d_positive, d_negative, scores, ranks];
+        end
+    end
+    
+    % 创建表格
+    results_table = array2table(all_data, 'VariableNames', all_headers);
+    
+    % 写入Excel文件的主结果工作表
+    writetable(results_table, output_filename, 'Sheet', '评价结果', 'WriteRowNames', false);
+    
+    % 创建排序结果表格
+    [~, sort_idx] = sort(scores, 'descend'); % 按 TOPSIS 得分降序排序
+    sorted_solution_id = solution_id(sort_idx);
+    if ~isempty(independent_data)
+        sorted_independent_data = independent_data(sort_idx, :);
+        sorted_data = data(sort_idx, :);
+        sorted_d_positive = d_positive(sort_idx);
+        sorted_d_negative = d_negative(sort_idx);
+        sorted_scores = scores(sort_idx);
+        sorted_ranks = ranks(sort_idx);
+        
+        if exist('independent_headers', 'var') && ~isempty(independent_headers) && exist('dependent_headers', 'var') && ~isempty(dependent_headers)
+            sorted_all_headers = [{'方案编号'}, independent_headers(:)', dependent_headers(:)', {'正理想解距离'}, {'负理想解距离'}, {'TOPSIS得分'}, {'排名'}];
+            sorted_all_data = [sorted_solution_id, sorted_independent_data, sorted_data, sorted_d_positive, sorted_d_negative, sorted_scores, sorted_ranks];
+        else
+            var_count = size(independent_data, 2);
+            var_headers = cell(1, var_count);
+            for i = 1:var_count
+                var_headers{i} = sprintf('工序%d', i);
+            end
+            dep_count = size(data, 2);
+            dep_headers = cell(1, dep_count);
+            for i = 1:dep_count
+                dep_headers{i} = sprintf('目标%d', i);
+            end
+            sorted_all_headers = [{'方案编号'}, var_headers, dep_headers, {'正理想解距离'}, {'负理想解距离'}, {'TOPSIS得分'}, {'排名'}];
+            sorted_all_data = [sorted_solution_id, sorted_independent_data, sorted_data, sorted_d_positive, sorted_d_negative, sorted_scores, sorted_ranks];
+        end
+    else
+        sorted_data = data(sort_idx, :);
+        sorted_d_positive = d_positive(sort_idx);
+        sorted_d_negative = d_negative(sort_idx);
+        sorted_scores = scores(sort_idx);
+        sorted_ranks = ranks(sort_idx);
+        
+        if exist('dependent_headers', 'var') && ~isempty(dependent_headers)
+            sorted_all_headers = [{'方案编号'}, dependent_headers(:)', {'正理想解距离'}, {'负理想解距离'}, {'TOPSIS得分'}, {'排名'}];
+            sorted_all_data = [sorted_solution_id, sorted_data, sorted_d_positive, sorted_d_negative, sorted_scores, sorted_ranks];
+        else
+            dep_count = size(data, 2);
+            dep_headers = cell(1, dep_count);
+            for i = 1:dep_count
+                dep_headers{i} = sprintf('目标%d', i);
+            end
+            sorted_all_headers = [{'方案编号'}, dep_headers, {'正理想解距离'}, {'负理想解距离'}, {'TOPSIS得分'}, {'排名'}];
+            sorted_all_data = [sorted_solution_id, sorted_data, sorted_d_positive, sorted_d_negative, sorted_scores, sorted_ranks];
+        end
+    end
+    
+    % 创建排序表格
+    sorted_results_table = array2table(sorted_all_data, 'VariableNames', sorted_all_headers);
+    
+    % 写入Excel文件的排序结果工作表
+    writetable(sorted_results_table, output_filename, 'Sheet', '评价排序结果', 'WriteRowNames', false);
+    
+    % 保存目标统计分析（标准差、信息熵和相关系数）
+    fprintf('保存目标统计分析...\n');
+    % 调试：检查变量长度
+    fprintf('调试信息：\n');
+    fprintf('dependent_headers长度: %d\n', length(dependent_headers));
+    fprintf('std_dev长度: %d\n', length(std_dev));
+    fprintf('entropy长度: %d\n', length(entropy));
+    fprintf('data列数: %d\n', n);
+    
+    % 确保长度一致
+    if length(dependent_headers) ~= n || length(std_dev) ~= n || length(entropy) ~= n
+        warning('变量长度不一致，调整dependent_headers以匹配data列数(%d)', n);
+        dependent_headers = cell(1, n);
+        for i = 1:n
+            dependent_headers{i} = sprintf('目标%d', i);
+        end
+        fprintf('调整后的Pareto解标题: %s\n', strjoin(dependent_headers, ', '));
+    end
+    
+    % 创建统计表
+    stats_table = table(dependent_headers(:), std_dev(:), entropy(:), 'VariableNames', {'目标函数名称', '标准差', '信息熵'});
+    
+    % 相关系数矩阵表
+    corr_headers = dependent_headers;
+    corr_table = array2table(corr_matrix, 'VariableNames', corr_headers, 'RowNames', corr_headers);
+    
+    % 写入标准差和信息熵到目标统计分析工作表
+    writetable(stats_table, output_filename, 'Sheet', '目标统计分析', 'Range', 'A1', 'WriteRowNames', false);
+    % 写入相关系数矩阵到同一工作表，放置在标准差和信息熵表下方
+    writetable(corr_table, output_filename, 'Sheet', '目标统计分析', 'Range', sprintf('A%d', n+3), 'WriteRowNames', true);
+    
+    fprintf('目标统计分析已保存到工作表: 目标统计分析\n');
+    fprintf('  - 标准差和信息熵: 各目标的标准差和信息熵\n');
+    fprintf('  - 相关系数矩阵: 各目标之间的相关系数\n');
+    
+    % 保存权重信息到另一个工作表
+    weights_table = table(dependent_headers(:), weights(:), 'VariableNames', {'目标函数名称', '权重值'});
+    writetable(weights_table, output_filename, 'Sheet', '目标函数权重', 'WriteRowNames', false);
+    
+    % 保存决策变量数据到单独工作表
+    if ~isempty(independent_data)
+        if exist('independent_headers', 'var') && ~isempty(independent_headers)
+            independent_table = array2table([solution_id, independent_data], 'VariableNames', [{'方案编号'}, independent_headers(:)']);
+        else
+            var_count = size(independent_data, 2);
+            var_names = cell(1, var_count);
+            for i = 1:var_count
+                var_names{i} = sprintf('工序%d', i);
+            end
+            independent_table = array2table([solution_id, independent_data], 'VariableNames', [{'方案编号'}, var_names]);
+        end
+        writetable(independent_table, output_filename, 'Sheet', '决策变量数据', 'WriteRowNames', false);
+    end
+    
+    % 保存Pareto解原始数据和标准化数据到另一个工作表
+    original_data_table = array2table([solution_id, data], 'VariableNames', [{'方案编号'}, dependent_headers(:)']);
+    normalized_data_table = array2table([solution_id, normalized_data], 'VariableNames', [{'方案编号'}, strcat('标准化_', dependent_headers(:)')]);
+    writetable(original_data_table, output_filename, 'Sheet', '因变量原始数据', 'WriteRowNames', false);
+    writetable(normalized_data_table, output_filename, 'Sheet', '因变量标准化数据', 'WriteRowNames', false);
+    
+    fprintf('结果已成功保存到文件: %s\n', output_filename);
+    fprintf('包含以下工作表:\n');
+    fprintf('  - 评价结果: 包含方案编号、决策变量、Pareto解原始数据、正理想解距离、负理想解距离、TOPSIS得分和排名\n');
+    fprintf('  - 评价排序结果: 按TOPSIS得分降序排列的评价结果\n');
+    fprintf('  - 目标统计分析: 包含各目标的标准差、信息熵和相关系数矩阵\n');
+    fprintf('  - 目标函数权重: 包含各目标函数的熵权法计算权重\n');
+    if ~isempty(independent_data)
+        fprintf('  - 决策变量数据: 包含所有决策变量的原始数据\n');
+    end
+    fprintf('  - 因变量原始数据: 包含原始目标函数数据\n');
+    fprintf('  - 因变量标准化数据: 包含标准化后的目标函数数据\n');
+    
+catch ME
+    error('保存Excel文件失败: %s', ME.message);
+end
+
+fprintf('\n=== 评价完成 ===\n');
+
+end
+
+%% 辅助函数：解析列范围
+function col_indices = parse_column_range(col_input, max_cols)
+    if ischar(col_input) || isstring(col_input)
+        col_str = char(col_input);
+        if contains(col_str, ':')
+            % 处理 'A:D' 格式
+            parts = split(col_str, ':');
+            start_col = letter_to_col_num(parts{1});
+            end_col = letter_to_col_num(parts{2});
+            col_indices = start_col:end_col;
+        else
+            % 处理单个列 'A' 格式
+            col_indices = letter_to_col_num(col_str);
+        end
+    elseif isnumeric(col_input)
+        % 处理数字数组 [1,2,3,4] 格式
+        col_indices = col_input;
+    else
+        error('列范围格式不正确！支持格式：''A:D''、''A''、[1,2,3,4]');
+    end
+    
+    % 验证列索引范围
+    if any(col_indices < 1) || any(col_indices > max_cols)
+        error('列索引超出范围！有效范围：1到%d', max_cols);
+    end
+end
+
+%% 辅助函数：字母转列号
+function col_num = letter_to_col_num(letter)
+    letter = upper(letter);
+    col_num = 0;
+    for i = 1:length(letter)
+        col_num = col_num * 26 + (letter(i) - 'A' + 1);
+    end
+end
+
+%% 辅助函数：列号转字母
+function letter = col_num_to_letter(col_num)
+    letter = '';
+    while col_num > 0
+        remainder = mod(col_num - 1, 26);
+        letter = [char('A' + remainder), letter];
+        col_num = floor((col_num - 1) / 26);
+    end
+end
